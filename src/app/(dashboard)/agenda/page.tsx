@@ -81,7 +81,11 @@ interface AgendaFormData {
   status: string;
 }
 
-function mapAgendaRecord(item: RawAgendaResponse): ExtendedAgenda {
+function mapAgendaRecord(
+  item: RawAgendaResponse | null | undefined,
+): ExtendedAgenda | null {
+  if (!item || typeof item !== "object") return null;
+
   let formattedDate = "";
   if (item.date) {
     const rawDateStr = String(item.date);
@@ -158,6 +162,16 @@ function mapAgendaRecord(item: RawAgendaResponse): ExtendedAgenda {
   } as ExtendedAgenda;
 }
 
+function parseSafeAgendas(data: unknown): ExtendedAgenda[] {
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((item): item is RawAgendaResponse =>
+      Boolean(item && typeof item === "object"),
+    )
+    .map(mapAgendaRecord)
+    .filter((item): item is ExtendedAgenda => item !== null);
+}
+
 export default function AgendaPage() {
   const router = useRouter();
 
@@ -232,8 +246,8 @@ export default function AgendaPage() {
       const res = await fetch("/api/agendas");
       const result = await res.json();
 
-      if (res.ok && Array.isArray(result.data)) {
-        setAgendas(result.data.map(mapAgendaRecord));
+      if (res.ok) {
+        setAgendas(parseSafeAgendas(result.data));
       }
     } catch (error) {
       console.error("Gagal mengambil data agenda:", error);
@@ -266,8 +280,8 @@ export default function AgendaPage() {
 
         if (isCancelled) return;
 
-        if (res.ok && Array.isArray(result.data)) {
-          setAgendas(result.data.map(mapAgendaRecord));
+        if (res.ok) {
+          setAgendas(parseSafeAgendas(result.data));
         }
       } catch (error) {
         if (!isCancelled) {
@@ -940,29 +954,20 @@ export default function AgendaPage() {
 
                     <td className="p-4 text-center whitespace-nowrap">
                       <span
-                        className={`px-2.5 py-1 rounded-md font-bold text-[10px] uppercase tracking-wider ${(() => {
-                          const st = String(
-                            detailModal.data.smartStatus ||
-                              detailModal.data.status ||
-                              "",
-                          );
-                          if (
-                            st === "Disetujui" ||
-                            st === "Sedang Berlangsung"
-                          ) {
-                            return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-400";
-                          }
-                          if (st === "Selesai") {
-                            return "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-400";
-                          }
-                          if (st === "Ditolak" || st === "Dibatalkan") {
-                            return "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-400";
-                          }
-                          return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400";
-                        })()}`}
+                        className={`px-2.5 py-0.5 text-[10px] font-extrabold rounded-full border ${
+                          item.smartStatus === "Disetujui"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400"
+                            : item.smartStatus === "Sedang Berlangsung"
+                              ? "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-400"
+                              : item.smartStatus === "Selesai"
+                                ? "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-400"
+                                : item.smartStatus === "Dibatalkan" ||
+                                    item.smartStatus === "Ditolak"
+                                  ? "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-400"
+                                  : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400"
+                        }`}
                       >
-                        {detailModal.data.smartStatus ||
-                          detailModal.data.status}
+                        {item.smartStatus}
                       </span>
                     </td>
 
