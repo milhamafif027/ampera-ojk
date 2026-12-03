@@ -1,14 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
-import { createClient } from "@supabase/supabase-js";
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-const supabaseKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  "";
-const supabase = createClient(supabaseUrl, supabaseKey);
+import { getSupabaseClient } from "@/lib/supabaseStorage";
 
 // Helper untuk membersihkan teks dari artefak sitasi/cite
 const cleanInputText = (text: any): string => {
@@ -25,6 +18,8 @@ async function handleImageUploads(formData: FormData): Promise<string[]> {
   const savedImageUrls: string[] = [];
 
   if (files && files.length > 0) {
+    const supabase = getSupabaseClient();
+
     for (const file of files) {
       if (file && typeof file === "object" && file.size > 0) {
         const bytes = await file.arrayBuffer();

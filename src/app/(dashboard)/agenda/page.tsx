@@ -961,7 +961,7 @@ export default function AgendaPage() {
                               ? "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-400"
                               : item.smartStatus === "Selesai"
                                 ? "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-400"
-                                : item.smartStatus === "Dibatalkan" ||
+                                : String(item.smartStatus) === "Dibatalkan" ||
                                     item.smartStatus === "Ditolak"
                                   ? "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-400"
                                   : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400"

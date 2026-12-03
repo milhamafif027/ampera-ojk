@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
-import { supabase } from "@/lib/supabaseStorage"; // Pastikan path import ini sesuai dengan letak file client supabase Anda
+import { getSupabaseClient } from "@/lib/supabaseStorage";
 
 // 1. GET: Mengambil daftar partner
 export async function GET(request: NextRequest) {
@@ -46,11 +46,12 @@ export async function POST(request: NextRequest) {
 
     let imagePath = "";
     if (file && file instanceof File && file.size > 0) {
+      const supabase = getSupabaseClient();
       const bytes = await file.arrayBuffer();
       const buffer = Buffer.from(bytes);
       const filename = `${Date.now()}-${file.name.replace(/\s+/g, "-")}`;
 
-      // Upload ke Supabase Storage bucket 'PARTNERS_IMG'
+      // Upload ke Supabase Storage bucket 'partners_img'
       const { error: uploadError } = await supabase.storage
         .from("partners_img")
         .upload(filename, buffer, {
@@ -119,6 +120,7 @@ export async function PUT(request: NextRequest) {
     const partnerId = Number(id);
 
     if (file && file instanceof File && file.size > 0) {
+      const supabase = getSupabaseClient();
       const bytes = await file.arrayBuffer();
       const buffer = Buffer.from(bytes);
       const filename = `${Date.now()}-${file.name.replace(/\s+/g, "-")}`;
