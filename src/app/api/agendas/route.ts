@@ -144,14 +144,14 @@ export async function POST(request: NextRequest) {
     const finalStatus = isAutoApprove ? "Disetujui" : "Pending";
 
     // =========================================================================
-    // PENGECEKAN BENTROK JADWAL (Mendukung Operasional 24 Jam Penuh)
+    // PENGECEKAN BENTROK JADWAL (Abaikan status Ditolak & Dibatalkan)
     // =========================================================================
     let conflictQuery;
 
     if (isTargetKomunal && isRoundTable) {
       conflictQuery = await db.$queryRaw`
         SELECT id FROM agendas 
-        WHERE status != 'Ditolak'
+        WHERE status NOT IN ('Ditolak', 'Dibatalkan')
           AND (date <= ${finalEndDate}::date AND COALESCE(end_date, date) >= ${cleanStartDate}::date)
           AND (start_time < ${cleanEndTime} AND end_time > ${cleanStartTime})
           AND LOWER(room_name) LIKE '%ballroom%'
@@ -167,7 +167,7 @@ export async function POST(request: NextRequest) {
     ) {
       conflictQuery = await db.$queryRaw`
         SELECT id FROM agendas 
-        WHERE status != 'Ditolak'
+        WHERE status NOT IN ('Ditolak', 'Dibatalkan')
           AND (date <= ${finalEndDate}::date AND COALESCE(end_date, date) >= ${cleanStartDate}::date)
           AND (start_time < ${cleanEndTime} AND end_time > ${cleanStartTime})
           AND LOWER(room_name) LIKE '%komunal%'
@@ -178,7 +178,7 @@ export async function POST(request: NextRequest) {
       conflictQuery = await db.$queryRaw`
         SELECT id FROM agendas 
         WHERE room_name = ${targetRoomName} 
-          AND status != 'Ditolak'
+          AND status NOT IN ('Ditolak', 'Dibatalkan')
           AND (date <= ${finalEndDate}::date AND COALESCE(end_date, date) >= ${cleanStartDate}::date)
           AND (start_time < ${cleanEndTime} AND end_time > ${cleanStartTime})
         LIMIT 1
@@ -296,7 +296,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// 3. PUT: Update data agenda
+// 3. PUT: Update data agenda & Pembatalan Reservasi
 export async function PUT(request: NextRequest) {
   try {
     const body = await request.json();
@@ -326,7 +326,8 @@ export async function PUT(request: NextRequest) {
     const agendaId = Number(id);
 
     const existingAgenda: any = await db.$queryRaw`
-      SELECT room_name, date, user_id, status FROM agendas WHERE id = ${agendaId} LIMIT 1
+      SELECT title, room_name, TO_CHAR(date, 'YYYY-MM-DD') AS date, start_time, end_time, pic, user_id, status, notes
+      FROM agendas WHERE id = ${agendaId} LIMIT 1
     `;
 
     if (!existingAgenda || existingAgenda.length === 0) {
@@ -344,6 +345,24 @@ export async function PUT(request: NextRequest) {
     const cleanEndTime = end_time ? end_time.slice(0, 5) : "17:00";
 
     await db.$transaction(async (tx) => {
+      // Penanganan khusus Pembatalan agar ruangan langsung tersedia kembali
+      if (finalStatus === "Dibatalkan") {
+        await tx.$executeRaw`
+          UPDATE agendas 
+          SET status = 'Dibatalkan',
+              notes = ${String(notes || targetAgenda.notes || "Dibatalkan oleh pemohon")}
+          WHERE id = ${agendaId}
+        `;
+
+        const cancelInfo = `Reservasi "${targetAgenda.title}" di ${targetAgenda.room_name} (${targetAgenda.date}, ${targetAgenda.start_time} - ${targetAgenda.end_time} WIB) oleh ${targetAgenda.pic} telah DIBATALKAN. Ruangan kini tersedia kembali.`;
+
+        await tx.$executeRaw`
+          INSERT INTO notifikasi_admin (title, type, status, info, is_read, created_at) 
+          VALUES ('Pembatalan Reservasi Ruangan', 'room', 'Dibatalkan', ${cancelInfo}, 0, CURRENT_TIMESTAMP)
+        `;
+        return;
+      }
+
       if (
         title &&
         date &&
@@ -356,7 +375,7 @@ export async function PUT(request: NextRequest) {
           SELECT id FROM agendas 
           WHERE room_name = ${targetRoom} 
             AND id != ${agendaId}
-            AND status != 'Ditolak'
+            AND status NOT IN ('Ditolak', 'Dibatalkan')
             AND (date <= ${finalEndDate}::date AND COALESCE(end_date, date) >= ${date}::date)
             AND (start_time < ${cleanEndTime} AND end_time > ${cleanStartTime})
           LIMIT 1
@@ -418,7 +437,10 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      message: "Agenda berhasil diperbarui.",
+      message:
+        finalStatus === "Dibatalkan"
+          ? "Reservasi berhasil dibatalkan. Ruangan kini tersedia kembali."
+          : "Agenda berhasil diperbarui.",
     });
   } catch (error: any) {
     console.error("API PUT AGENDAS ERROR:", error);

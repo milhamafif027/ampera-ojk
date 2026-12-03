@@ -113,9 +113,15 @@ export default function RuanganPage() {
 
       if (resAgendas.ok && resultAgendas.data) {
         const mappedAgendas: Agenda[] = resultAgendas.data
-          .filter((item: any) => item.status !== "Ditolak")
+          .filter((item: any) => {
+            const st = String(item.status || "").toLowerCase();
+            return st !== "ditolak" && st !== "dibatalkan";
+          })
           .map((item: any) => {
             const formattedDate = item.date ? item.date.split("T")[0] : "";
+            const formattedEndDate = item.end_date
+              ? item.end_date.split("T")[0]
+              : formattedDate;
 
             let formattedTime = "";
             if (item.start_time && item.end_time) {
@@ -138,6 +144,7 @@ export default function RuanganPage() {
               id: String(item.id),
               title: cleanText(item.title),
               date: formattedDate,
+              endDate: formattedEndDate,
               time: formattedTime,
               room: cleanText(item.room_name || item.room || "Ruang Rapat OJK"),
               pic: cleanText(item.pic || "Pegawai OJK"),

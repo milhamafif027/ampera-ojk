@@ -195,6 +195,7 @@ export default function AgendaPage() {
     agendaId: null,
     title: null,
   });
+  const [cancelReason, setCancelReason] = useState("");
   const [isCancelling, setIsCancelling] = useState(false);
 
   const [deleteModal, setDeleteModal] = useState<{
@@ -225,7 +226,6 @@ export default function AgendaPage() {
   });
 
   const isAdmin = user?.role === "admin";
-  const isInternal = user?.role === "internal";
 
   const fetchAgendas = useCallback(async () => {
     try {
@@ -615,6 +615,7 @@ export default function AgendaPage() {
   };
 
   const openCancelModal = (id: string, title: string) => {
+    setCancelReason("");
     setCancelModal({ isOpen: true, agendaId: id, title });
   };
 
@@ -623,13 +624,20 @@ export default function AgendaPage() {
 
     try {
       setIsCancelling(true);
-      const res = await fetch(`/api/agendas?id=${cancelModal.agendaId}`, {
-        method: "DELETE",
+      const res = await fetch("/api/agendas", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: cancelModal.agendaId,
+          status: "Dibatalkan",
+          notes: cancelReason.trim() || "Dibatalkan oleh pemohon",
+        }),
       });
 
       const result = await res.json();
-      if (res.ok) {
+      if (res.ok && result.success) {
         setCancelModal({ isOpen: false, agendaId: null, title: null });
+        setCancelReason("");
         await fetchAgendas();
       } else {
         alert(
@@ -784,7 +792,7 @@ export default function AgendaPage() {
             value={searchTerm}
             onChange={(e) => {
               setSearchTerm(e.target.value);
-              setCurrentPage(1); // Reset halaman ke 1 saat mengetik pencarian
+              setCurrentPage(1);
             }}
             className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-medium focus:outline-none focus:border-[#9f1521] text-slate-800 dark:text-slate-100 shadow-sm"
           />
@@ -841,6 +849,7 @@ export default function AgendaPage() {
             <option value="Sedang Berlangsung">Sedang Berlangsung</option>
             <option value="Pending">Pending</option>
             <option value="Selesai">Selesai</option>
+            <option value="Dibatalkan">Dibatalkan</option>
           </select>
         </div>
 
@@ -931,17 +940,29 @@ export default function AgendaPage() {
 
                     <td className="p-4 text-center whitespace-nowrap">
                       <span
-                        className={`px-2.5 py-0.5 text-[10px] font-extrabold rounded-full border ${
-                          item.smartStatus === "Disetujui"
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400"
-                            : item.smartStatus === "Sedang Berlangsung"
-                              ? "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-400"
-                              : item.smartStatus === "Selesai"
-                                ? "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-400"
-                                : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400"
-                        }`}
+                        className={`px-2.5 py-1 rounded-md font-bold text-[10px] uppercase tracking-wider ${(() => {
+                          const st = String(
+                            detailModal.data.smartStatus ||
+                              detailModal.data.status ||
+                              "",
+                          );
+                          if (
+                            st === "Disetujui" ||
+                            st === "Sedang Berlangsung"
+                          ) {
+                            return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-400";
+                          }
+                          if (st === "Selesai") {
+                            return "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-400";
+                          }
+                          if (st === "Ditolak" || st === "Dibatalkan") {
+                            return "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-400";
+                          }
+                          return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400";
+                        })()}`}
                       >
-                        {item.smartStatus}
+                        {detailModal.data.smartStatus ||
+                          detailModal.data.status}
                       </span>
                     </td>
 
@@ -982,7 +1003,9 @@ export default function AgendaPage() {
                           </button>
                         )}
 
-                        {!isAdmin && item.smartStatus !== "Ditolak" && (
+                        {!["Ditolak", "Dibatalkan", "Selesai"].includes(
+                          item.smartStatus,
+                        ) && (
                           <button
                             onClick={() => openCancelModal(item.id, item.title)}
                             className="p-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-400 rounded-lg transition-colors cursor-pointer"
@@ -1191,16 +1214,23 @@ export default function AgendaPage() {
                     Status Pengajuan:
                   </span>
                   <span
-                    className={`px-2.5 py-1 rounded-md font-bold text-[10px] uppercase tracking-wider ${
-                      detailModal.data.smartStatus === "Disetujui" ||
-                      detailModal.data.smartStatus === "Sedang Berlangsung"
-                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-400"
-                        : detailModal.data.smartStatus === "Selesai"
-                          ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-400"
-                          : detailModal.data.smartStatus === "Ditolak"
-                            ? "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-400"
-                            : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400"
-                    }`}
+                    className={`px-2.5 py-1 rounded-md font-bold text-[10px] uppercase tracking-wider ${(() => {
+                      const st = String(
+                        detailModal.data.smartStatus ||
+                          detailModal.data.status ||
+                          "",
+                      );
+                      if (st === "Disetujui" || st === "Sedang Berlangsung") {
+                        return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-400";
+                      }
+                      if (st === "Selesai") {
+                        return "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-400";
+                      }
+                      if (st === "Ditolak" || st === "Dibatalkan") {
+                        return "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-400";
+                      }
+                      return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400";
+                    })()}`}
                   >
                     {detailModal.data.smartStatus || detailModal.data.status}
                   </span>
@@ -1244,18 +1274,33 @@ export default function AgendaPage() {
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                 Apakah Anda yakin ingin membatalkan kegiatan{" "}
-                <strong>&quot;{cancelModal.title}&quot;</strong>? Tindakan ini
-                akan menghapus jadwal terkait dari sistem.
+                <strong>&quot;{cancelModal.title}&quot;</strong>? Status akan
+                diubah menjadi <strong>Dibatalkan</strong> dan ruangan otomatis
+                tersedia kembali untuk dipesan.
               </p>
             </div>
+
+            <textarea
+              rows={2}
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              disabled={isCancelling}
+              placeholder="Alasan pembatalan (opsional)..."
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium focus:outline-none focus:border-[#9f1521] resize-none text-left"
+            />
 
             <div className="flex gap-2 pt-2">
               <button
                 type="button"
                 disabled={isCancelling}
-                onClick={() =>
-                  setCancelModal({ isOpen: false, agendaId: null, title: null })
-                }
+                onClick={() => {
+                  setCancelModal({
+                    isOpen: false,
+                    agendaId: null,
+                    title: null,
+                  });
+                  setCancelReason("");
+                }}
                 className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
               >
                 Kembali
@@ -1528,6 +1573,7 @@ export default function AgendaPage() {
                     <option value="Pending">Pending</option>
                     <option value="Disetujui">Disetujui</option>
                     <option value="Ditolak">Ditolak</option>
+                    <option value="Dibatalkan">Dibatalkan</option>
                     <option value="Selesai">Selesai</option>
                   </select>
                 </div>

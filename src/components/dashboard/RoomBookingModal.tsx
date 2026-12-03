@@ -30,7 +30,6 @@ interface RawRoomConfig {
 const cleanText = (text: any): string => {
   if (!text) return "";
   const str = String(text);
-  // Memotong teks jika mendeteksi kata "[cite"
   if (str.includes("[cite")) {
     return str.split("[cite")[0].trim();
   }
@@ -127,16 +126,20 @@ function BookingFormContent({
   const [phoneError, setPhoneError] = useState("");
   const [capacityError, setCapacityError] = useState("");
 
+  // Abaikan jadwal yang berstatus Ditolak atau Dibatalkan agar slot langsung tersedia kembali
   const existingBookings = (() => {
     const combined = [...agendas, ...fetchedBookings];
     const unique = Array.from(
-      new Map(combined.map((item) => [item.id, item])).values(),
+      new Map(combined.map((item) => [String(item.id), item])).values(),
     );
-    return unique.filter(
-      (item: any) =>
-        String(item.status || "").toLowerCase() !== "ditolak" &&
-        (!editData?.id || String(item.id) !== String(editData.id)),
-    );
+    return unique.filter((item: any) => {
+      const statusLower = String(item.status || "").toLowerCase();
+      return (
+        statusLower !== "ditolak" &&
+        statusLower !== "dibatalkan" &&
+        (!editData?.id || String(item.id) !== String(editData.id))
+      );
+    });
   })();
 
   const [formData, setFormData] = useState(() => {
@@ -356,11 +359,16 @@ function BookingFormContent({
     const targetRoomNameLower = cleanText(formData.roomName).toLowerCase();
     const targetLayoutLower = cleanText(formData.layout).toLowerCase();
 
-    // Fungsi konversi jam "HH:mm" ke Menit untuk komparasi matematika murni
     const timeToMins = (timeStr: string) => {
       if (!timeStr || !timeStr.includes(":")) return 0;
       const [h, m] = timeStr.split(":").map(Number);
       return h * 60 + (m || 0);
+    };
+
+    const extractTime = (val: any) => {
+      if (!val) return "";
+      const match = String(val).match(/([01]?[0-9]|2[0-3]):([0-5][0-9])/);
+      return match ? `${match[1].padStart(2, "0")}:${match[2]}` : "";
     };
 
     const targetStartMins = timeToMins(formData.startTime);
@@ -400,27 +408,20 @@ function BookingFormContent({
         10,
       );
 
-      // Jika pemesanan baru tidak berada di tanggal yang sama dengan jadwal ini, lewati.
       if (targetDate < bookingDate || targetDate > bookingEndDate) continue;
 
-      // Persiapkan jam jadwal lama
-      let exStartStr = String(rawBooking.start_time || "").slice(0, 5);
-      let exEndStr = String(rawBooking.end_time || "").slice(0, 5);
+      let exStartStr = extractTime(rawBooking.start_time);
+      let exEndStr = extractTime(rawBooking.end_time);
 
-      if (
-        !exStartStr ||
-        !exEndStr ||
-        exStartStr === "undef" ||
-        exEndStr === "undef"
-      ) {
+      if (!exStartStr || !exEndStr) {
         if (
           rawBooking.time &&
           typeof rawBooking.time === "string" &&
           rawBooking.time.includes("-")
         ) {
           const parts = rawBooking.time.split("-");
-          exStartStr = parts[0].trim().slice(0, 5);
-          exEndStr = parts[1].trim().slice(0, 5);
+          exStartStr = extractTime(parts[0]);
+          exEndStr = extractTime(parts[1]);
         } else {
           continue;
         }
@@ -429,18 +430,11 @@ function BookingFormContent({
       const exStartMins = timeToMins(exStartStr);
       const exEndMins = timeToMins(exEndStr);
 
-      // KUNCI: Cek apakah jam pemesanan BARU bertabrakan dengan LAMA?
-      // Awal Baru < Akhir Lama  AND  Akhir Baru > Awal Lama
       const isTimeOverlap =
         targetStartMins < exEndMins && targetEndMins > exStartMins;
 
-      // Jika jam pemesanannya AMAN (tidak bentrok waktu sama sekali), abaikan jadwal ini!
       if (!isTimeOverlap) continue;
 
-      // ---------------------------------------------------------
-      // MULAI DARI SINI, WAKTU SUDAH PASTI BENTROK.
-      // SEKARANG KITA CEK APAKAH RUANGANNYA SAMA ATAU TERKAIT.
-      // ---------------------------------------------------------
       const bookedRoomId = String(rawBooking.room_id || "");
       const bookedRoomName = cleanText(
         rawBooking.room_name || rawBooking.room || "",
@@ -456,7 +450,6 @@ function BookingFormContent({
         bookedRoomId === "12" || bookedRoomName.includes("komunal");
       const isBookedRoundTable = bookedLayoutLower.includes("round table");
 
-      // Cek A: Apakah pesan ruangan yang persis sama?
       if (
         bookedRoomId === targetRoomId ||
         bookedRoomName === targetRoomNameLower
@@ -467,7 +460,6 @@ function BookingFormContent({
         };
       }
 
-      // Cek B: Aturan Khusus Komunal vs Ballroom (HANYA JIKA WAKTUNYA BERSAMAAN)
       if (
         isTargetKomunal &&
         isTargetRoundTable &&
