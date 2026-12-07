@@ -22,6 +22,9 @@ async function getAuthenticatedUser(request: NextRequest) {
   }
 }
 
+const normalizeRoom = (value: string) =>
+  value.trim().toLowerCase().replace(/\s+/g, " ");
+
 // 1. GET: Ambil data agenda (Bisa diakses untuk render kalender & cek bentrok)
 export async function GET(request: NextRequest) {
   try {
@@ -31,13 +34,17 @@ export async function GET(request: NextRequest) {
 
     const whereConditions: Prisma.Sql[] = [Prisma.sql`1=1`];
 
-    if (roomParam) {
-      whereConditions.push(Prisma.sql`room_name = ${roomParam}`);
+    if (roomParam && roomParam.trim() !== "") {
+      const normalizedRoom = normalizeRoom(roomParam);
+      whereConditions.push(
+        Prisma.sql`LOWER(TRIM(REGEXP_REPLACE(room_name, '\s+', ' ', 'g'))) LIKE ${`%${normalizedRoom}%`}`,
+      );
     }
 
-    if (dateParam) {
+    if (dateParam && dateParam.trim() !== "") {
+      const cleanDate = dateParam.slice(0, 10);
       whereConditions.push(
-        Prisma.sql`${dateParam}::date BETWEEN date AND COALESCE(end_date, date)`,
+        Prisma.sql`${cleanDate}::date BETWEEN date AND COALESCE(end_date, date)`,
       );
     }
 
@@ -101,12 +108,13 @@ export async function POST(request: NextRequest) {
         ? end_date.slice(0, 10)
         : cleanStartDate;
 
-    // Pastikan format jam bersih 5 karakter (HH:mm)
     const cleanStartTime = start_time ? start_time.slice(0, 5) : "08:00";
     const cleanEndTime = end_time ? end_time.slice(0, 5) : "17:00";
 
     const participantsNum = Number(total_participants) || 1;
-    const targetRoomName = room_name || "Ruang Rapat OJK";
+    const targetRoomName = (room_name || "Ruang Rapat OJK")
+      .trim()
+      .replace(/\s+/g, " ");
     const targetRoomLower = targetRoomName.toLowerCase();
     const targetLayoutLower = (layout || "").toLowerCase();
 
@@ -116,7 +124,6 @@ export async function POST(request: NextRequest) {
     const isTargetKomunal = targetRoomLower.includes("komunal");
     const isRoundTable = targetLayoutLower.includes("round table");
 
-    // Validasi mutlak kapasitas maksimal Ballroom Round Table tidak boleh > 250
     if (isTargetBallroom && isRoundTable && participantsNum > 250) {
       return NextResponse.json(
         {
@@ -128,7 +135,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Evaluasi Role Pemohon
     const effectiveRole = (
       authUser?.role ||
       clientRole ||
@@ -177,7 +183,7 @@ export async function POST(request: NextRequest) {
     } else {
       conflictQuery = await db.$queryRaw`
         SELECT id FROM agendas 
-        WHERE room_name = ${targetRoomName} 
+        WHERE LOWER(TRIM(REGEXP_REPLACE(room_name, '\s+', ' ', 'g'))) = ${targetRoomLower}
           AND status NOT IN ('Ditolak', 'Dibatalkan')
           AND (date <= ${finalEndDate}::date AND COALESCE(end_date, date) >= ${cleanStartDate}::date)
           AND (start_time < ${cleanEndTime} AND end_time > ${cleanStartTime})
@@ -209,7 +215,6 @@ export async function POST(request: NextRequest) {
         ? `tanggal ${cleanStartDate}`
         : `tanggal ${cleanStartDate} s.d. ${finalEndDate}`;
 
-    // Eksekusi mutasi sebagai 1 record utuh
     const insertedId = await db.$transaction(async (tx) => {
       const insertResult: any = await tx.$queryRaw`
         INSERT INTO agendas 
@@ -237,7 +242,6 @@ export async function POST(request: NextRequest) {
 
       const id = insertResult[0]?.id;
 
-      // Notifikasi Admin & Pemohon Berdasarkan Status
       const adminNotifTitle = isAutoApprove
         ? "Reservasi Ruangan Baru (Disetujui Otomatis)"
         : "Pengajuan Ruangan Baru (Menunggu Verifikasi)";
@@ -251,7 +255,6 @@ export async function POST(request: NextRequest) {
         VALUES (${adminNotifTitle}, 'room', ${finalStatus}, ${adminNotifInfo}, 0, CURRENT_TIMESTAMP)
       `;
 
-      // Notifikasi Pemohon
       if (effectiveUserId) {
         const targetTable =
           effectiveRole === "internal" || effectiveRole === "admin"
@@ -339,13 +342,16 @@ export async function PUT(request: NextRequest) {
 
     const targetAgenda = existingAgenda[0];
     const finalStatus = status ? String(status) : targetAgenda.status;
-    const finalEndDate = end_date ? end_date : date;
-    const targetRoom = room || room_name || targetAgenda.room_name;
+    const cleanStartDate = date ? date.slice(0, 10) : targetAgenda.date;
+    const finalEndDate = end_date ? end_date.slice(0, 10) : cleanStartDate;
+    const targetRoom = (room || room_name || targetAgenda.room_name)
+      .trim()
+      .replace(/\s+/g, " ");
+    const targetRoomLower = targetRoom.toLowerCase();
     const cleanStartTime = start_time ? start_time.slice(0, 5) : "08:00";
     const cleanEndTime = end_time ? end_time.slice(0, 5) : "17:00";
 
     await db.$transaction(async (tx) => {
-      // Penanganan khusus Pembatalan agar ruangan langsung tersedia kembali
       if (finalStatus === "Dibatalkan") {
         await tx.$executeRaw`
           UPDATE agendas 
@@ -365,7 +371,7 @@ export async function PUT(request: NextRequest) {
 
       if (
         title &&
-        date &&
+        cleanStartDate &&
         cleanStartTime &&
         cleanEndTime &&
         targetRoom &&
@@ -373,10 +379,10 @@ export async function PUT(request: NextRequest) {
       ) {
         const conflicts: any = await tx.$queryRaw`
           SELECT id FROM agendas 
-          WHERE room_name = ${targetRoom} 
+          WHERE LOWER(TRIM(REGEXP_REPLACE(room_name, '\s+', ' ', 'g'))) = ${targetRoomLower}
             AND id != ${agendaId}
             AND status NOT IN ('Ditolak', 'Dibatalkan')
-            AND (date <= ${finalEndDate}::date AND COALESCE(end_date, date) >= ${date}::date)
+            AND (date <= ${finalEndDate}::date AND COALESCE(end_date, date) >= ${cleanStartDate}::date)
             AND (start_time < ${cleanEndTime} AND end_time > ${cleanStartTime})
           LIMIT 1
         `;
@@ -390,7 +396,7 @@ export async function PUT(request: NextRequest) {
         await tx.$executeRaw`
           UPDATE agendas 
           SET title = ${title},
-              date = ${date}::date,
+              date = ${cleanStartDate}::date,
               end_date = ${finalEndDate}::date,
               start_time = ${cleanStartTime},
               end_time = ${cleanEndTime},
@@ -412,7 +418,6 @@ export async function PUT(request: NextRequest) {
         `;
       }
 
-      // Kirim Notifikasi ke Pemohon jika status atau ruangan di-update
       if (targetAgenda.user_id) {
         const userRows: any = await tx.$queryRaw`
           SELECT role FROM users WHERE id = ${targetAgenda.user_id} LIMIT 1

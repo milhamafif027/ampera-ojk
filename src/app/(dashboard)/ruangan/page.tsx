@@ -28,20 +28,40 @@ interface LocalUser {
   nip?: string;
 }
 
-// Helper lokal untuk membersihkan teks artefak cite dari respons API
+interface ExtendedAgenda extends Agenda {
+  endDate?: string;
+}
+
 const cleanText = (text: any): string => {
   if (!text) return "";
   const str = String(text);
   if (str.includes("[cite")) {
     return str.split("[cite")[0].trim();
   }
-  return str.trim();
+  return str.trim().replace(/\s+/g, " ");
 };
+
+const normalizeRoomName = (name: any): string => cleanText(name).toLowerCase();
+
+const isSameRoomName = (aName: any, bName: any): boolean => {
+  const normA = normalizeRoomName(aName);
+  const normB = normalizeRoomName(bName);
+  if (!normA || !normB) return false;
+  return normA === normB || normA.includes(normB) || normB.includes(normA);
+};
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 export default function RuanganPage() {
   const [user, setUser] = useState<LocalUser | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
-  const [agendas, setAgendas] = useState<Agenda[]>([]);
+  const [agendas, setAgendas] = useState<ExtendedAgenda[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterCapacity, setFilterCapacity] = useState<number | "">("");
   const [isLoading, setIsLoading] = useState(true);
@@ -69,17 +89,24 @@ export default function RuanganPage() {
   const fetchData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [resRooms, resAgendas] = await Promise.all([
-        fetch("/api/ruangan"),
-        fetch("/api/agendas"),
+      const [roomsRes, agendasRes] = await Promise.allSettled([
+        fetch("/api/ruangan", { cache: "no-store" }).then(async (res) => ({
+          ok: res.ok,
+          body: await res.json(),
+        })),
+        fetch("/api/agendas", { cache: "no-store" }).then(async (res) => ({
+          ok: res.ok,
+          body: await res.json(),
+        })),
       ]);
 
-      const resultRooms = await resRooms.json();
-      const resultAgendas = await resAgendas.json();
-
-      if (resRooms.ok && resultRooms.data) {
-        const mappedRooms: Room[] = resultRooms.data.map((r: any) => {
-          let parsedImgs = [];
+      if (
+        roomsRes.status === "fulfilled" &&
+        roomsRes.value.ok &&
+        Array.isArray(roomsRes.value.body?.data)
+      ) {
+        const mappedRooms: Room[] = roomsRes.value.body.data.map((r: any) => {
+          let parsedImgs: string[] = [];
           try {
             parsedImgs = r.imgs ? JSON.parse(r.imgs) : [];
           } catch {
@@ -98,7 +125,7 @@ export default function RuanganPage() {
               (rawName.toLowerCase().includes("ballroom")
                 ? "pertemuan"
                 : "rapat"),
-            imgs: parsedImgs.filter(Boolean),
+            imgs: Array.isArray(parsedImgs) ? parsedImgs.filter(Boolean) : [],
             description:
               cleanText(r.description) ||
               "Perlengkapan: Proyektor | Sound System | AC",
@@ -111,17 +138,30 @@ export default function RuanganPage() {
         setRooms([]);
       }
 
-      if (resAgendas.ok && resultAgendas.data) {
-        const mappedAgendas: Agenda[] = resultAgendas.data
+      if (
+        agendasRes.status === "fulfilled" &&
+        agendasRes.value.ok &&
+        Array.isArray(agendasRes.value.body?.data)
+      ) {
+        const mappedAgendas: ExtendedAgenda[] = agendasRes.value.body.data
           .filter((item: any) => {
-            const st = String(item.status || "").toLowerCase();
+            if (!item || typeof item !== "object") return false;
+            const st = String(item.status || "")
+              .trim()
+              .toLowerCase();
             return st !== "ditolak" && st !== "dibatalkan";
           })
           .map((item: any) => {
-            const formattedDate = item.date ? item.date.split("T")[0] : "";
-            const formattedEndDate = item.end_date
-              ? item.end_date.split("T")[0]
+            const formattedDate = item.date
+              ? String(item.date).slice(0, 10)
+              : "";
+            const rawEndDate = item.end_date
+              ? String(item.end_date).slice(0, 10)
               : formattedDate;
+            const formattedEndDate =
+              rawEndDate && (!formattedDate || rawEndDate >= formattedDate)
+                ? rawEndDate
+                : formattedDate;
 
             let formattedTime = "";
             if (item.start_time && item.end_time) {
@@ -170,18 +210,27 @@ export default function RuanganPage() {
   }, []);
 
   useEffect(() => {
+    let isCancelled = false;
+
     const initData = async () => {
       const storedUser = sessionStorage.getItem("local_user");
-      if (storedUser) {
+      if (storedUser && !isCancelled) {
         try {
           setUser(JSON.parse(storedUser));
         } catch (err) {
           console.error("Gagal membaca session user:", err);
         }
       }
-      await fetchData();
+      if (!isCancelled) {
+        await fetchData();
+      }
     };
+
     initData();
+
+    return () => {
+      isCancelled = true;
+    };
   }, [fetchData]);
 
   const isAdmin = user?.role === "admin";
@@ -215,7 +264,7 @@ export default function RuanganPage() {
         (r: any) =>
           r.type === "pertemuan" ||
           r.type === "auditorium" ||
-          r.name.toLowerCase() === "komunal" ||
+          r.name.toLowerCase().includes("komunal") ||
           r.name.toLowerCase().includes("ballroom") ||
           r.name.toLowerCase().includes("auditorium"),
       ),
@@ -229,12 +278,20 @@ export default function RuanganPage() {
 
   const getRoomLiveStatus = useCallback(
     (roomName: string) => {
-      const activeAgenda = agendas.find(
-        (a) =>
-          a.room.toLowerCase() === roomName.toLowerCase() &&
-          a.smartStatus === "Sedang Berlangsung",
-      );
-      return activeAgenda
+      const todayIso = getLocalTodayIso();
+      const activeAgenda = agendas.find((a) => {
+        const start = a.date ? a.date.slice(0, 10) : "";
+        const end = a.endDate ? a.endDate.slice(0, 10) : start;
+        const isInDateRange =
+          Boolean(start) && todayIso >= start && todayIso <= end;
+
+        return (
+          isSameRoomName(a.room, roomName) &&
+          (a.smartStatus === "Sedang Berlangsung" || isInDateRange)
+        );
+      });
+
+      return activeAgenda && activeAgenda.smartStatus === "Sedang Berlangsung"
         ? { isUsed: true, agenda: activeAgenda }
         : { isUsed: false };
     },

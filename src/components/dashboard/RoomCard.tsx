@@ -37,6 +37,27 @@ interface RoomCardProps {
   cardVariants?: Variants;
 }
 
+function toLocalIsoDate(dateObj: Date): string {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeRoomLabel(val: unknown): string {
+  return String(val || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+function isMatchingRoom(agendaRoom: unknown, cardRoomName: unknown): boolean {
+  const a = normalizeRoomLabel(agendaRoom);
+  const r = normalizeRoomLabel(cardRoomName);
+  if (!a || !r) return false;
+  return a === r || a.includes(r) || r.includes(a);
+}
+
 function RoomCard({
   room,
   isAdmin,
@@ -49,13 +70,8 @@ function RoomCard({
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [imageError, setImageError] = useState(false);
 
-  // Ref untuk mengontrol posisi scroll gambar secara otomatis
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-
-  // State untuk Modal Lightbox / Zoom Gambar
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
-
-  // State untuk Modal Cek Jadwal Ruangan
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
 
   const liveStatus = getRoomLiveStatus(room.name);
@@ -64,7 +80,6 @@ function RoomCard({
     (room as any).description || "Perlengkapan: Proyektor | Sound System | AC";
   const roomLayout = (room as any).layout;
 
-  // Format kapasitas agar bersih, aman, dan mendukung rentang teks (misal: 80 - 500 Orang)
   let displayCapacity = room.capacity
     ? String(room.capacity).trim()
     : "50 Orang";
@@ -97,23 +112,12 @@ function RoomCard({
     }
   }
 
-  // Perhitungan Tanggal yang Aman di Luar JSX
   const todayObj = new Date();
-  const todayStr = todayObj.toISOString().split("T")[0];
+  const todayStr = toLocalIsoDate(todayObj);
 
-  const tomorrowObj = new Date();
-  tomorrowObj.setDate(tomorrowObj.getDate() + 1);
-  const tomorrowStr = tomorrowObj.toISOString().split("T")[0];
-
-  const formattedToday = todayObj.toLocaleDateString("id-ID", {
-    day: "numeric",
-    month: "short",
-  });
-
-  const formattedTomorrow = tomorrowObj.toLocaleDateString("id-ID", {
-    day: "numeric",
-    month: "short",
-  });
+  const tomorrowObj = new Date(todayObj);
+  tomorrowObj.setDate(todayObj.getDate() + 1);
+  const tomorrowStr = toLocalIsoDate(tomorrowObj);
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const scrollLeft = e.currentTarget.scrollLeft;
@@ -181,19 +185,35 @@ function RoomCard({
     handleOpenEditModal(roomWithExistingImgs as Room);
   };
 
-  // Filter Jadwal Berdasarkan Ruangan Ini
+  // Filter jadwal aktif (bukan Ditolak / Dibatalkan) yang cocok dengan ruangan ini
   const roomAgendas = agendas.filter((a) => {
-    if (!a.room || a.room.toLowerCase() !== room.name.toLowerCase())
+    if (!a || typeof a !== "object") return false;
+    const rawStatusLower = String(a.status || "")
+      .trim()
+      .toLowerCase();
+    if (rawStatusLower === "ditolak" || rawStatusLower === "dibatalkan") {
       return false;
+    }
 
+    const roomField = a.room || a.room_name;
+    if (!isMatchingRoom(roomField, room.name)) return false;
+
+    const computedStatus = a.smartStatus || getSmartStatus(a);
     const isValidStatus =
-      a.smartStatus === "Disetujui" || a.smartStatus === "Sedang Berlangsung";
+      computedStatus === "Disetujui" ||
+      computedStatus === "Sedang Berlangsung" ||
+      computedStatus === "Pending";
     if (!isValidStatus) return false;
 
-    if (a.date && a.date >= todayStr) {
-      return true;
-    }
-    return false;
+    const startDate = a.date ? String(a.date).slice(0, 10) : "";
+    const endDate = a.endDate
+      ? String(a.endDate).slice(0, 10)
+      : a.end_date
+        ? String(a.end_date).slice(0, 10)
+        : startDate;
+
+    const effectiveEnd = endDate && endDate >= startDate ? endDate : startDate;
+    return Boolean(effectiveEnd && effectiveEnd >= todayStr);
   });
 
   const getAvailableSlotsForDate = (targetDateStr: string) => {
@@ -201,9 +221,30 @@ function RoomCard({
     const operationalEnd = "23:59";
 
     const agendasOnDate = roomAgendas
-      .filter((a) => a.date === targetDateStr && a.time)
+      .filter((a) => {
+        const startDate = a.date ? String(a.date).slice(0, 10) : "";
+        const endDate = a.endDate
+          ? String(a.endDate).slice(0, 10)
+          : a.end_date
+            ? String(a.end_date).slice(0, 10)
+            : startDate;
+        const effectiveEnd =
+          endDate && endDate >= startDate ? endDate : startDate;
+        return Boolean(
+          startDate &&
+          targetDateStr >= startDate &&
+          targetDateStr <= effectiveEnd,
+        );
+      })
       .map((a) => {
-        const parts = a.time.split("-");
+        const rawTime = a.time
+          ? String(a.time)
+          : a.start_time && a.end_time
+            ? `${String(a.start_time).slice(0, 5)} - ${String(a.end_time).slice(0, 5)}`
+            : "";
+        if (!rawTime) return null;
+
+        const parts = rawTime.replace(/wib/gi, "").split("-");
         if (parts.length === 2) {
           return {
             start: parts[0].trim().slice(0, 5),
@@ -212,8 +253,8 @@ function RoomCard({
         }
         return null;
       })
-      .filter(Boolean)
-      .sort((a: any, b: any) => a.start.localeCompare(b.start));
+      .filter((x): x is { start: string; end: string } => Boolean(x))
+      .sort((a, b) => a.start.localeCompare(b.start));
 
     if (agendasOnDate.length === 0) {
       return [`${operationalStart} - ${operationalEnd}`];
@@ -222,7 +263,7 @@ function RoomCard({
     const slots: string[] = [];
     let currentTime = operationalStart;
 
-    agendasOnDate.forEach((agenda: any) => {
+    agendasOnDate.forEach((agenda) => {
       if (currentTime < agenda.start) {
         slots.push(`${currentTime} - ${agenda.start}`);
       }
@@ -286,7 +327,6 @@ function RoomCard({
         }}
       >
         <div>
-          {/* Banner Galeri Foto (Dengan Akselerasi GPU & Gaya Overlay ala MUI Titlebar) */}
           <div className="relative h-40 sm:h-48 w-full bg-slate-950 overflow-hidden group">
             <div
               ref={scrollContainerRef}
@@ -311,13 +351,11 @@ function RoomCard({
                     className="w-full h-full object-cover transform-gpu transition-transform duration-300 group-hover:scale-105"
                   />
 
-                  {/* OVERLAY GRADIENT ALA MUI (Hitam Transparan di Bawah) */}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
                 </div>
               ))}
             </div>
 
-            {/* TITLE BAR OVERLAY (Mirip ImageListItemBar MUI) */}
             <div className="absolute bottom-0 left-0 right-0 p-3 flex justify-between items-end pointer-events-none z-20">
               <div className="text-white">
                 <h3 className="font-bold text-sm sm:text-base leading-tight drop-shadow-md">
@@ -388,7 +426,6 @@ function RoomCard({
             )}
           </div>
 
-          {/* Informasi Isi Card */}
           <div className="p-3.5 flex flex-col space-y-2.5">
             <div className="flex justify-between items-start gap-2">
               <div className="min-w-0 flex-1 space-y-1">
@@ -447,7 +484,6 @@ function RoomCard({
           </div>
         </div>
 
-        {/* Tombol Akses Bawah */}
         <div className="px-3.5 py-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 mt-auto gap-2">
           <button
             onClick={() => setIsScheduleModalOpen(true)}
@@ -466,7 +502,6 @@ function RoomCard({
         </div>
       </div>
 
-      {/* MODAL LIGHTBOX / ZOOM GAMBAR */}
       <AnimatePresence>
         {lightboxImg && (
           <div
@@ -536,7 +571,6 @@ function RoomCard({
         )}
       </AnimatePresence>
 
-      {/* MODAL CEK JADWAL RUANGAN */}
       <AnimatePresence>
         {isScheduleModalOpen && (
           <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-md animate-in fade-in duration-200 overflow-y-auto">
@@ -580,8 +614,7 @@ function RoomCard({
                       <div className="flex justify-between items-center text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
                         <span>HARI INI</span>
                         <span className="bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 shadow-xs">
-                          {/* Menggunakan format tanggal Indonesia */}
-                          {new Date().toLocaleDateString("id-ID", {
+                          {todayObj.toLocaleDateString("id-ID", {
                             day: "numeric",
                             month: "long",
                             year: "numeric",
@@ -604,16 +637,11 @@ function RoomCard({
                       <div className="flex justify-between items-center text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
                         <span>BESOK</span>
                         <span className="bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 shadow-xs">
-                          {/* Menggunakan format tanggal Indonesia untuk besok */}
-                          {(() => {
-                            const tomorrow = new Date();
-                            tomorrow.setDate(tomorrow.getDate() + 1);
-                            return tomorrow.toLocaleDateString("id-ID", {
-                              day: "numeric",
-                              month: "long",
-                              year: "numeric",
-                            });
-                          })()}
+                          {tomorrowObj.toLocaleDateString("id-ID", {
+                            day: "numeric",
+                            month: "long",
+                            year: "numeric",
+                          })}
                         </span>
                       </div>
                       <div className="space-y-1.5">
@@ -640,7 +668,7 @@ function RoomCard({
                     <div className="space-y-2.5">
                       {roomAgendas.map((item, idx) => (
                         <div
-                          key={idx}
+                          key={item.id || idx}
                           className="p-3.5 bg-rose-50/40 dark:bg-rose-950/20 border border-rose-200/60 dark:border-rose-900/40 rounded-2xl flex justify-between items-center gap-3"
                         >
                           <div className="space-y-1">
@@ -648,9 +676,12 @@ function RoomCard({
                               {item.title}
                             </p>
                             <p className="text-xs text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1">
-                              {/* PERBAIKAN: Format Tanggal Indonesia (formatAgendaDate) */}
                               🕒 {item.time} (
-                              {formatAgendaDate(item.date, item.endDate)})
+                              {formatAgendaDate(
+                                item.date,
+                                item.endDate || item.end_date,
+                              )}
+                              )
                             </p>
                           </div>
                           <span className="px-2.5 py-1.5 bg-white dark:bg-slate-800 text-[#9f1521] dark:text-rose-400 text-[11px] font-black rounded-xl border border-rose-200/80 dark:border-rose-900/50 shrink-0 shadow-2xs">

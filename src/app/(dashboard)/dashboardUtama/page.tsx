@@ -9,7 +9,6 @@ import {
   MapPin,
   CheckCircle2,
   Building2,
-  Users,
   Bell,
   RefreshCw,
   Car,
@@ -20,11 +19,9 @@ import {
   ShieldCheck,
   Loader2,
   X,
-  BookOpen,
   Building,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { motion, animate } from "framer-motion";
 
 interface ExtendedAgenda extends Agenda {
@@ -38,6 +35,14 @@ interface LocalUser {
   email: string;
   role: string;
   nip?: string;
+}
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 function Counter({ value }: { value: number }) {
@@ -59,7 +64,6 @@ function Counter({ value }: { value: number }) {
 }
 
 export default function DashboardPage() {
-  const router = useRouter();
   const [user] = useState<LocalUser | null>(() => {
     if (typeof window === "undefined") return null;
     try {
@@ -74,13 +78,11 @@ export default function DashboardPage() {
   const [rooms, setRooms] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  // State statistik khusus user eksternal
   const [externalStats, setExternalStats] = useState({
     roomsCount: 0,
     hotelsCount: 0,
   });
 
-  // State untuk Pengajuan Pending Kendaraan di Dashboard Utama
   const [vehicleBookings, setVehicleBookings] = useState<any[]>([]);
   const [availableVehicles, setAvailableVehicles] = useState<any[]>([]);
   const [vehicleApprovalModal, setVehicleApprovalModal] = useState<{
@@ -131,37 +133,49 @@ export default function DashboardPage() {
 
   const isExternal = user?.role === "eksternal";
 
-  // Ambil data statistik jika role eksternal
   useEffect(() => {
     if (!isExternal) return;
 
+    let isCancelled = false;
+
     async function fetchExternalStats() {
       try {
-        const [resRooms, resPartners] = await Promise.all([
-          fetch("/api/ruangan"),
-          fetch("/api/partner"),
+        const [roomsRes, partnersRes] = await Promise.allSettled([
+          fetch("/api/ruangan", { cache: "no-store" }).then((r) => r.json()),
+          fetch("/api/partner", { cache: "no-store" }).then((r) => r.json()),
         ]);
 
-        const dataRooms = await resRooms.json();
-        const dataPartners = await resPartners.json();
+        if (isCancelled) return;
 
-        setExternalStats({
-          roomsCount: dataRooms.data?.length || dataRooms.rooms?.length || 3,
-          hotelsCount:
-            dataPartners.data?.length || dataPartners.partners?.length || 5,
-        });
+        const roomsCount =
+          roomsRes.status === "fulfilled"
+            ? roomsRes.value?.data?.length || roomsRes.value?.rooms?.length || 3
+            : 3;
+        const hotelsCount =
+          partnersRes.status === "fulfilled"
+            ? partnersRes.value?.data?.length ||
+              partnersRes.value?.partners?.length ||
+              5
+            : 5;
+
+        setExternalStats({ roomsCount, hotelsCount });
       } catch (err) {
-        console.error("Gagal memuat statistik eksternal:", err);
-        setExternalStats({ roomsCount: 3, hotelsCount: 5 });
+        if (!isCancelled) {
+          console.error("Gagal memuat statistik eksternal:", err);
+          setExternalStats({ roomsCount: 3, hotelsCount: 5 });
+        }
       }
     }
 
     fetchExternalStats();
+
+    return () => {
+      isCancelled = true;
+    };
   }, [isExternal]);
 
   const loadDashboardData = useCallback(
     async (isInitial = false) => {
-      // Jika user adalah eksternal, tidak perlu memuat data endpoint operasional/agenda
       if (isExternal) {
         if (isInitial) setIsLoading(false);
         return;
@@ -169,25 +183,39 @@ export default function DashboardPage() {
 
       try {
         if (isInitial) setIsLoading(true);
-        const [resAgendas, resRooms, resVehicles] = await Promise.all([
-          fetch("/api/agendas"),
-          fetch("/api/ruangan"),
-          fetch("/api/kendaraan"),
+        const [agendasRes, roomsRes, vehiclesRes] = await Promise.allSettled([
+          fetch("/api/agendas", { cache: "no-store" }).then(async (res) => ({
+            ok: res.ok,
+            body: await res.json(),
+          })),
+          fetch("/api/ruangan", { cache: "no-store" }).then(async (res) => ({
+            ok: res.ok,
+            body: await res.json(),
+          })),
+          fetch("/api/kendaraan", { cache: "no-store" }).then(async (res) => ({
+            ok: res.ok,
+            body: await res.json(),
+          })),
         ]);
 
-        const resultAgendas = await resAgendas.json();
-        const resultRooms = await resRooms.json();
-        const resultVehicles = await resVehicles.json();
-
-        if (resAgendas.ok && resultAgendas.data) {
-          const mappedAgendas: ExtendedAgenda[] = resultAgendas.data.map(
-            (item: any) => {
+        if (
+          agendasRes.status === "fulfilled" &&
+          agendasRes.value.ok &&
+          Array.isArray(agendasRes.value.body?.data)
+        ) {
+          const mappedAgendas: ExtendedAgenda[] = agendasRes.value.body.data
+            .filter((item: any) => Boolean(item && typeof item === "object"))
+            .map((item: any) => {
               const formattedDate = item.date
                 ? String(item.date).slice(0, 10)
                 : "";
-              const formattedEndDate = item.end_date
+              const rawEndDate = item.end_date
                 ? String(item.end_date).slice(0, 10)
                 : formattedDate;
+              const formattedEndDate =
+                rawEndDate && (!formattedDate || rawEndDate >= formattedDate)
+                  ? rawEndDate
+                  : formattedDate;
 
               let formattedTime = "";
               if (item.start_time && item.end_time) {
@@ -227,22 +255,25 @@ export default function DashboardPage() {
                 ...agendaItem,
                 smartStatus: getSmartStatus(agendaItem) as StatusPengajuan,
               };
-            },
-          );
+            });
 
           setAgendas(mappedAgendas);
         }
 
-        if (resRooms.ok && Array.isArray(resultRooms.data)) {
-          setRooms(resultRooms.data);
+        if (
+          roomsRes.status === "fulfilled" &&
+          roomsRes.value.ok &&
+          Array.isArray(roomsRes.value.body?.data)
+        ) {
+          setRooms(roomsRes.value.body.data);
         }
 
-        if (resVehicles.ok) {
-          if (resultVehicles.bookings) {
-            setVehicleBookings(resultVehicles.bookings);
+        if (vehiclesRes.status === "fulfilled" && vehiclesRes.value.ok) {
+          if (Array.isArray(vehiclesRes.value.body?.bookings)) {
+            setVehicleBookings(vehiclesRes.value.body.bookings);
           }
-          if (resultVehicles.vehicles) {
-            setAvailableVehicles(resultVehicles.vehicles);
+          if (Array.isArray(vehiclesRes.value.body?.vehicles)) {
+            setAvailableVehicles(vehiclesRes.value.body.vehicles);
           }
         }
       } catch (error) {
@@ -263,7 +294,7 @@ export default function DashboardPage() {
 
     init();
 
-    if (isExternal) return; // Tidak perlu interval polling untuk user eksternal
+    if (isExternal) return;
 
     const interval = setInterval(() => {
       if (!isCancelled) {
@@ -283,30 +314,29 @@ export default function DashboardPage() {
 
   const isAdmin = user?.role === "admin";
 
-  const liveAgendas = agendas.filter(
+  const activeAgendas = agendas.filter((a) => {
+    const st = String(a.smartStatus || a.status || "");
+    return st !== "Ditolak" && st !== "Dibatalkan";
+  });
+
+  const liveAgendas = activeAgendas.filter(
     (a) => a.smartStatus === "Sedang Berlangsung",
   );
 
-  const upcomingAgendas = agendas
+  const upcomingAgendas = activeAgendas
     .filter((a) => a.smartStatus === "Disetujui")
     .sort((a, b) => {
-      const dtA =
-        a.date.split("/").reverse().join("-") +
-        "T" +
-        (a.time.split(" - ")[0] || "00:00");
-      const dtB =
-        b.date.split("/").reverse().join("-") +
-        "T" +
-        (b.time.split(" - ")[0] || "00:00");
-      return dtA.localeCompare(dtB);
+      const startA = `${a.date.slice(0, 10)}T${(a.time.split(" - ")[0] || "00:00").slice(0, 5)}`;
+      const startB = `${b.date.slice(0, 10)}T${(b.time.split(" - ")[0] || "00:00").slice(0, 5)}`;
+      return startA.localeCompare(startB);
     });
 
-  const pendingAgendas = agendas.filter(
+  const pendingAgendas = activeAgendas.filter(
     (a) => a.smartStatus === "Pending" || a.status === "Pending",
   );
 
-  const totalAgendas = agendas.length;
-  const totalDisetujui = agendas.filter(
+  const totalAgendas = activeAgendas.length;
+  const totalDisetujui = activeAgendas.filter(
     (a) =>
       a.smartStatus === "Disetujui" ||
       a.smartStatus === "Sedang Berlangsung" ||
@@ -314,15 +344,13 @@ export default function DashboardPage() {
   ).length;
   const totalPending = pendingAgendas.length;
 
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = getLocalTodayIso();
   const bookedRoomsToday = new Set(
-    agendas
+    activeAgendas
       .filter((item) => {
-        const start = item.date;
-        const end = item.endDate || item.date;
-        return (
-          todayStr >= start && todayStr <= end && item.status !== "Ditolak"
-        );
+        const start = item.date ? item.date.slice(0, 10) : "";
+        const end = item.endDate ? item.endDate.slice(0, 10) : start;
+        return Boolean(start) && todayStr >= start && todayStr <= end;
       })
       .map((item) => item.room),
   );
@@ -598,9 +626,7 @@ export default function DashboardPage() {
               </p>
             </div>
 
-            {/* Grid Kartu Menu */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-              {/* Menu 1: Katalog Ruangan */}
               <Link
                 href="/ruangan"
                 className="p-5 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 rounded-2xl hover:border-[#9f1521] transition-all group flex flex-col justify-between space-y-4 hover:shadow-lg"
@@ -618,7 +644,6 @@ export default function DashboardPage() {
                 </div>
               </Link>
 
-              {/* Menu 2: Hotel Rekanan */}
               <Link
                 href="/partners"
                 className="p-5 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 rounded-2xl hover:border-[#9f1521] transition-all group flex flex-col justify-between space-y-4 hover:shadow-lg"
@@ -636,7 +661,6 @@ export default function DashboardPage() {
                 </div>
               </Link>
 
-              {/* Menu 3: Pusat Bantuan */}
               <Link
                 href="/bantuan"
                 className="p-5 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 rounded-2xl hover:border-[#9f1521] transition-all group flex flex-col justify-between space-y-4 hover:shadow-lg"
@@ -656,7 +680,6 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {/* QUICK STATS (STATISTIK RINGKAS DENGAN DATA DINAMIS) */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex items-center gap-4">
               <div className="w-12 h-12 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-[#9f1521] flex items-center justify-center shrink-0 font-bold">

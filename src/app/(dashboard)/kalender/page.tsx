@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { Agenda, StatusPengajuan } from "@/types";
 import { getSmartStatus } from "@/lib/utils";
 import {
@@ -14,13 +14,13 @@ import {
   User,
   Car,
   MapPin,
-  Users, // <-- Ditambahkan ikon untuk peserta
+  Users,
 } from "lucide-react";
 import { motion } from "framer-motion";
 
 interface ExtendedAgenda extends Agenda {
   endDate?: string;
-  totalParticipants?: number | string; // <-- Ditambahkan properti jumlah peserta
+  totalParticipants?: number | string;
 }
 
 interface VehicleBookingItem {
@@ -33,6 +33,155 @@ interface VehicleBookingItem {
   borrower: string;
   destination: string;
   status: string;
+}
+
+const cleanDateString = (val: unknown): string => {
+  if (!val) return "";
+  const raw = String(val).trim();
+  if (
+    !raw ||
+    raw.toLowerCase() === "null" ||
+    raw.toLowerCase() === "undefined"
+  ) {
+    return "";
+  }
+  if (raw.includes("T")) return raw.split("T")[0].slice(0, 10);
+  if (raw.includes(" ")) return raw.split(" ")[0].slice(0, 10);
+  return raw.slice(0, 10);
+};
+
+const parseAgendasData = (rawList: unknown): ExtendedAgenda[] => {
+  if (!Array.isArray(rawList)) return [];
+
+  return rawList
+    .filter((item): item is Record<string, any> => {
+      if (!item || typeof item !== "object") return false;
+      const statusLower = String(item.status || "")
+        .trim()
+        .toLowerCase();
+      return statusLower !== "ditolak" && statusLower !== "dibatalkan";
+    })
+    .map((item) => {
+      const formattedDate = cleanDateString(item.date);
+      const rawEndDate = cleanDateString(item.end_date);
+      // Pastikan endDate selalu valid dan >= formattedDate
+      const formattedEndDate =
+        rawEndDate && (!formattedDate || rawEndDate >= formattedDate)
+          ? rawEndDate
+          : formattedDate;
+
+      let formattedTime = "";
+      if (item.start_time && item.end_time) {
+        const startStr = String(item.start_time);
+        const endStr = String(item.end_time);
+
+        const cleanStart = startStr.includes("T")
+          ? startStr.split("T")[1]
+          : startStr;
+        const cleanEnd = endStr.includes("T") ? endStr.split("T")[1] : endStr;
+
+        formattedTime = `${cleanStart.slice(0, 5)} - ${cleanEnd.slice(0, 5)}`;
+      } else {
+        formattedTime = item.time || "08:00 - 17:00";
+      }
+
+      const agendaItem = {
+        id: String(item.id),
+        title: item.title || "Tanpa Judul",
+        date: formattedDate,
+        endDate: formattedEndDate,
+        time: formattedTime,
+        room: item.room_name || item.room || "Ruang Rapat OJK",
+        pic: item.pic || "Pegawai OJK",
+        dept: item.dept || "OJK Sumsel",
+        status: (item.status as StatusPengajuan) || "Pending",
+        totalParticipants:
+          item.total_participants ||
+          item.participants ||
+          item.jumlah_peserta ||
+          "-",
+      };
+
+      return {
+        ...agendaItem,
+        smartStatus: getSmartStatus(agendaItem) as StatusPengajuan,
+      };
+    })
+    .filter((a) => Boolean(a.date));
+};
+
+const parseVehicleData = (rawList: unknown): VehicleBookingItem[] => {
+  if (!Array.isArray(rawList)) return [];
+
+  return rawList
+    .filter(
+      (item): item is Record<string, any> =>
+        Boolean(item && typeof item === "object") &&
+        String(item.status || "")
+          .trim()
+          .toLowerCase() === "disetujui",
+    )
+    .map((item) => {
+      const startDate = cleanDateString(item.start_date);
+      const rawEnd = cleanDateString(item.end_date);
+      const endDate =
+        rawEnd && (!startDate || rawEnd >= startDate) ? rawEnd : startDate;
+
+      return {
+        id: String(item.id),
+        vehicleName: item.vehicle_name || "Kendaraan Dinas",
+        plateNumber: item.plate_number || "OJK",
+        startDate,
+        endDate,
+        time: "08:00 - 17:00",
+        borrower: item.borrower || item.pic || "Pegawai OJK",
+        destination: item.destination || "-",
+        status: item.status,
+      };
+    })
+    .filter((v) => Boolean(v.startDate));
+};
+
+const formatIndoDateFromIso = (isoStr: string): string => {
+  if (!isoStr || isoStr.length < 10) return isoStr || "-";
+  const [y, m, d] = isoStr.slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return isoStr;
+  const localDate = new Date(y, m - 1, d);
+  return localDate.toLocaleDateString("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+};
+
+async function loadCalendarResources() {
+  const [agendasResult, vehiclesResult] = await Promise.allSettled([
+    fetch("/api/agendas", { cache: "no-store" }).then(async (res) => ({
+      ok: res.ok,
+      body: await res.json(),
+    })),
+    fetch("/api/kendaraan", { cache: "no-store" }).then(async (res) => ({
+      ok: res.ok,
+      body: await res.json(),
+    })),
+  ]);
+
+  const nextAgendas =
+    agendasResult.status === "fulfilled" &&
+    agendasResult.value.ok &&
+    agendasResult.value.body?.data
+      ? parseAgendasData(agendasResult.value.body.data)
+      : null;
+
+  const nextVehicles =
+    vehiclesResult.status === "fulfilled" &&
+    vehiclesResult.value.ok &&
+    vehiclesResult.value.body?.bookings
+      ? parseVehicleData(vehiclesResult.value.body.bookings)
+      : null;
+
+  return { nextAgendas, nextVehicles };
 }
 
 export default function KalenderPage() {
@@ -55,231 +204,28 @@ export default function KalenderPage() {
     vehicles: [],
   });
 
-  const fetchAllCalendarData = useCallback(async () => {
+  const handleManualRefresh = async () => {
+    setIsLoading(true);
     try {
-      const resAgendas = await fetch("/api/agendas");
-      const resultAgendas = await resAgendas.json();
-
-      const resVehicles = await fetch("/api/kendaraan");
-      const resultVehicles = await resVehicles.json();
-
-      if (resAgendas.ok && resultAgendas.data) {
-        const mappedAgendas: ExtendedAgenda[] = resultAgendas.data
-          .filter((item: any) => item.status !== "Ditolak")
-          .map((item: any) => {
-            let formattedDate = "";
-            if (item.date) {
-              const rawDateStr = String(item.date);
-              if (rawDateStr.includes("T")) {
-                formattedDate = rawDateStr.split("T")[0];
-              } else if (rawDateStr.includes(" ")) {
-                formattedDate = rawDateStr.split(" ")[0];
-              } else {
-                formattedDate = rawDateStr.slice(0, 10);
-              }
-            }
-
-            let formattedEndDate = formattedDate;
-            if (item.end_date) {
-              const rawEndStr = String(item.end_date);
-              if (rawEndStr.includes("T")) {
-                formattedEndDate = rawEndStr.split("T")[0];
-              } else if (rawEndStr.includes(" ")) {
-                formattedEndDate = rawEndStr.split(" ")[0];
-              } else {
-                formattedEndDate = rawEndStr.slice(0, 10);
-              }
-            }
-
-            let formattedTime = "";
-            if (item.start_time && item.end_time) {
-              const startStr = String(item.start_time);
-              const endStr = String(item.end_time);
-
-              const cleanStart = startStr.includes("T")
-                ? startStr.split("T")[1]
-                : startStr;
-              const cleanEnd = endStr.includes("T")
-                ? endStr.split("T")[1]
-                : endStr;
-
-              formattedTime = `${cleanStart.slice(0, 5)} - ${cleanEnd.slice(0, 5)}`;
-            } else {
-              formattedTime = item.time || "08:00 - 17:00";
-            }
-
-            const agendaItem = {
-              id: String(item.id),
-              title: item.title,
-              date: formattedDate,
-              endDate: formattedEndDate,
-              time: formattedTime,
-              room: item.room_name || item.room || "Ruang Rapat OJK",
-              pic: item.pic || "Pegawai OJK",
-              dept: item.dept || "OJK Sumsel",
-              status: item.status || "Pending",
-              totalParticipants:
-                item.total_participants ||
-                item.participants ||
-                item.jumlah_peserta ||
-                "-", // <-- Mengambil data jumlah peserta dari database
-            };
-
-            return {
-              ...agendaItem,
-              smartStatus: getSmartStatus(agendaItem) as StatusPengajuan,
-            };
-          });
-
-        setAgendas(mappedAgendas);
-      }
-
-      if (resVehicles.ok && resultVehicles.bookings) {
-        const mappedBookings: VehicleBookingItem[] = resultVehicles.bookings
-          .filter((item: any) => item.status === "Disetujui")
-          .map((item: any) => {
-            let startDate = item.start_date ? String(item.start_date) : "";
-            if (startDate.includes("T")) startDate = startDate.split("T")[0];
-
-            let endDate = item.end_date ? String(item.end_date) : startDate;
-            if (endDate.includes("T")) endDate = endDate.split("T")[0];
-
-            return {
-              id: String(item.id),
-              vehicleName: item.vehicle_name || "Kendaraan Dinas",
-              plateNumber: item.plate_number || "OJK",
-              startDate: startDate,
-              endDate: endDate,
-              time: "08:00 - 17:00",
-              borrower: item.borrower || item.pic || "Pegawai OJK",
-              destination: item.destination || "-",
-              status: item.status,
-            };
-          });
-
-        setVehicleBookings(mappedBookings);
-      }
+      const { nextAgendas, nextVehicles } = await loadCalendarResources();
+      if (nextAgendas) setAgendas(nextAgendas);
+      if (nextVehicles) setVehicleBookings(nextVehicles);
     } catch (error) {
       console.error("Gagal mengambil data kalender:", error);
     } finally {
       setIsLoading(false);
     }
-  }, []);
-
-  const handleManualRefresh = () => {
-    setIsLoading(true);
-    fetchAllCalendarData();
   };
 
   useEffect(() => {
     let isCancelled = false;
 
-    const loadData = async () => {
+    const init = async () => {
       try {
-        const resAgendas = await fetch("/api/agendas");
-        const resultAgendas = await resAgendas.json();
-
-        const resVehicles = await fetch("/api/kendaraan");
-        const resultVehicles = await resVehicles.json();
-
+        const { nextAgendas, nextVehicles } = await loadCalendarResources();
         if (isCancelled) return;
-
-        if (resAgendas.ok && resultAgendas.data) {
-          const mappedAgendas: ExtendedAgenda[] = resultAgendas.data
-            .filter((item: any) => item.status !== "Ditolak")
-            .map((item: any) => {
-              let formattedDate = "";
-              if (item.date) {
-                const rawDateStr = String(item.date);
-                if (rawDateStr.includes("T")) {
-                  formattedDate = rawDateStr.split("T")[0];
-                } else if (rawDateStr.includes(" ")) {
-                  formattedDate = rawDateStr.split(" ")[0];
-                } else {
-                  formattedDate = rawDateStr.slice(0, 10);
-                }
-              }
-
-              let formattedEndDate = formattedDate;
-              if (item.end_date) {
-                const rawEndStr = String(item.end_date);
-                if (rawEndStr.includes("T")) {
-                  formattedEndDate = rawEndStr.split("T")[0];
-                } else if (rawEndStr.includes(" ")) {
-                  formattedEndDate = rawEndStr.split(" ")[0];
-                } else {
-                  formattedEndDate = rawEndStr.slice(0, 10);
-                }
-              }
-
-              let formattedTime = "";
-              if (item.start_time && item.end_time) {
-                const startStr = String(item.start_time);
-                const endStr = String(item.end_time);
-
-                const cleanStart = startStr.includes("T")
-                  ? startStr.split("T")[1]
-                  : startStr;
-                const cleanEnd = endStr.includes("T")
-                  ? endStr.split("T")[1]
-                  : endStr;
-
-                formattedTime = `${cleanStart.slice(0, 5)} - ${cleanEnd.slice(0, 5)}`;
-              } else {
-                formattedTime = item.time || "08:00 - 17:00";
-              }
-
-              const agendaItem = {
-                id: String(item.id),
-                title: item.title,
-                date: formattedDate,
-                endDate: formattedEndDate,
-                time: formattedTime,
-                room: item.room_name || item.room || "Ruang Rapat OJK",
-                pic: item.pic || "Pegawai OJK",
-                dept: item.dept || "OJK Sumsel",
-                status: item.status || "Pending",
-                totalParticipants:
-                  item.total_participants ||
-                  item.participants ||
-                  item.jumlah_peserta ||
-                  "-", // <-- Mengambil data jumlah peserta
-              };
-
-              return {
-                ...agendaItem,
-                smartStatus: getSmartStatus(agendaItem) as StatusPengajuan,
-              };
-            });
-
-          setAgendas(mappedAgendas);
-        }
-
-        if (resVehicles.ok && resultVehicles.bookings) {
-          const mappedBookings: VehicleBookingItem[] = resultVehicles.bookings
-            .filter((item: any) => item.status === "Disetujui")
-            .map((item: any) => {
-              let startDate = item.start_date ? String(item.start_date) : "";
-              if (startDate.includes("T")) startDate = startDate.split("T")[0];
-
-              let endDate = item.end_date ? String(item.end_date) : startDate;
-              if (endDate.includes("T")) endDate = endDate.split("T")[0];
-
-              return {
-                id: String(item.id),
-                vehicleName: item.vehicle_name || "Kendaraan Dinas",
-                plateNumber: item.plate_number || "OJK",
-                startDate: startDate,
-                endDate: endDate,
-                time: "08:00 - 17:00",
-                borrower: item.borrower || item.pic || "Pegawai OJK",
-                destination: item.destination || "-",
-                status: item.status,
-              };
-            });
-
-          setVehicleBookings(mappedBookings);
-        }
+        if (nextAgendas) setAgendas(nextAgendas);
+        if (nextVehicles) setVehicleBookings(nextVehicles);
       } catch (error) {
         if (!isCancelled) {
           console.error("Gagal mengambil data kalender:", error);
@@ -291,7 +237,7 @@ export default function KalenderPage() {
       }
     };
 
-    loadData();
+    init();
 
     return () => {
       isCancelled = true;
@@ -356,6 +302,8 @@ export default function KalenderPage() {
       vehicles: dayVehicles,
     });
   };
+
+  const MAX_VISIBLE_ITEMS = 3;
 
   return (
     <motion.div
@@ -430,7 +378,7 @@ export default function KalenderPage() {
                 return (
                   <div
                     key={idx}
-                    className="min-h-[120px] bg-slate-50/50 dark:bg-slate-900/20 rounded-2xl"
+                    className="min-h-[130px] bg-slate-50/50 dark:bg-slate-900/20 rounded-2xl"
                   />
                 );
 
@@ -440,13 +388,17 @@ export default function KalenderPage() {
                   ? String(a.endDate).slice(0, 10)
                   : startDate;
                 return (
-                  item.isoDateStr >= startDate && item.isoDateStr <= endDate
+                  Boolean(startDate) &&
+                  item.isoDateStr >= startDate &&
+                  item.isoDateStr <= endDate
                 );
               });
 
               const dayVehicles = vehicleBookings.filter((v) => {
                 return (
-                  item.isoDateStr >= v.startDate && item.isoDateStr <= v.endDate
+                  Boolean(v.startDate) &&
+                  item.isoDateStr >= v.startDate &&
+                  item.isoDateStr <= v.endDate
                 );
               });
 
@@ -455,7 +407,7 @@ export default function KalenderPage() {
 
               let badgeText = "";
               if (hasAgendas && hasVehicles) {
-                badgeText = "Kegiatan & Peminjaman";
+                badgeText = `${dayAgendas.length} Rapat • ${dayVehicles.length} Mobil`;
               } else if (hasAgendas) {
                 badgeText = `${dayAgendas.length} Kegiatan`;
               } else if (hasVehicles) {
@@ -471,6 +423,19 @@ export default function KalenderPage() {
               )}`;
               const isToday = item.isoDateStr === todayIsoStr;
 
+              const combinedItems = [
+                ...dayAgendas.map((a) => ({
+                  kind: "agenda" as const,
+                  data: a,
+                })),
+                ...dayVehicles.map((v) => ({
+                  kind: "vehicle" as const,
+                  data: v,
+                })),
+              ];
+              const visibleItems = combinedItems.slice(0, MAX_VISIBLE_ITEMS);
+              const hiddenCount = combinedItems.length - visibleItems.length;
+
               return (
                 <div
                   key={idx}
@@ -482,13 +447,13 @@ export default function KalenderPage() {
                       dayVehicles,
                     )
                   }
-                  className={`min-h-[120px] p-2.5 rounded-2xl border flex flex-col justify-between transition-all cursor-pointer hover:border-[#9f1521]/50 hover:shadow-sm ${
+                  className={`min-h-[130px] p-2.5 rounded-2xl border flex flex-col justify-between transition-all cursor-pointer hover:border-[#9f1521]/50 hover:shadow-sm ${
                     isToday
                       ? "border-[#9f1521] bg-rose-50/30 dark:bg-rose-950/20"
                       : "border-slate-100 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-800/30"
                   }`}
                 >
-                  <div className="flex justify-between items-center mb-1">
+                  <div className="flex justify-between items-center mb-1.5">
                     <span
                       className={`text-xs font-extrabold w-6 h-6 flex items-center justify-center rounded-full ${
                         isToday
@@ -500,7 +465,7 @@ export default function KalenderPage() {
                     </span>
                     {badgeText && (
                       <span
-                        className="text-[9px] font-bold px-1.5 py-0.5 bg-rose-100 dark:bg-rose-950 text-[#9f1521] dark:text-rose-300 rounded-full truncate max-w-[90px]"
+                        className="text-[9px] font-bold px-1.5 py-0.5 bg-rose-100 dark:bg-rose-950 text-[#9f1521] dark:text-rose-300 rounded-full truncate max-w-[95px]"
                         title={badgeText}
                       >
                         {badgeText}
@@ -508,44 +473,53 @@ export default function KalenderPage() {
                     )}
                   </div>
 
-                  <div className="space-y-1 overflow-y-auto max-h-[80px] custom-scrollbar">
-                    {dayAgendas.map((a) => {
-                      let shapeColorClass =
-                        "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200";
-                      if (a.smartStatus === "Sedang Berlangsung") {
-                        shapeColorClass =
-                          "bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200";
-                      } else if (a.smartStatus === "Selesai") {
-                        shapeColorClass =
-                          "bg-indigo-100 text-indigo-900 dark:bg-indigo-900/60 dark:text-indigo-200";
-                      } else if (
-                        a.smartStatus === "Pending" ||
-                        a.status === "Pending"
-                      ) {
-                        shapeColorClass =
-                          "bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200";
+                  <div className="space-y-1 flex-1">
+                    {visibleItems.map((entry) => {
+                      if (entry.kind === "agenda") {
+                        const a = entry.data;
+                        const st = String(a.smartStatus || a.status || "");
+                        let shapeColorClass =
+                          "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200";
+                        if (st === "Sedang Berlangsung") {
+                          shapeColorClass =
+                            "bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200";
+                        } else if (st === "Selesai") {
+                          shapeColorClass =
+                            "bg-indigo-100 text-indigo-900 dark:bg-indigo-900/60 dark:text-indigo-200";
+                        } else if (st === "Pending") {
+                          shapeColorClass =
+                            "bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200";
+                        }
+
+                        return (
+                          <div
+                            key={`agenda-${a.id}-${item.isoDateStr}`}
+                            className={`p-1 rounded-lg text-[9px] font-bold truncate leading-tight ${shapeColorClass}`}
+                            title={`[${a.room}] ${a.title} (${a.time})`}
+                          >
+                            🏛️ {a.time ? a.time.split(" - ")[0] : ""} • {a.room}{" "}
+                            — {a.title}
+                          </div>
+                        );
                       }
 
+                      const v = entry.data;
                       return (
                         <div
-                          key={`agenda-${a.id}-${item.isoDateStr}`}
-                          className={`p-1 rounded-lg text-[9px] font-bold truncate leading-tight ${shapeColorClass}`}
-                          title={`[Rapat] ${a.title} (${a.room})`}
+                          key={`vehicle-${v.id}-${item.isoDateStr}`}
+                          className="p-1 rounded-lg text-[9px] font-bold truncate leading-tight bg-purple-100 text-purple-900 dark:bg-purple-900/60 dark:text-purple-200"
+                          title={`[Mobil Dinas] ${v.vehicleName} (${v.plateNumber})`}
                         >
-                          🏛️ {a.time ? a.time.split(" - ")[0] : ""} • {a.title}
+                          🚗 {v.vehicleName}
                         </div>
                       );
                     })}
 
-                    {dayVehicles.map((v) => (
-                      <div
-                        key={`vehicle-${v.id}-${item.isoDateStr}`}
-                        className="p-1 rounded-lg text-[9px] font-bold truncate leading-tight bg-purple-100 text-purple-900 dark:bg-purple-900/60 dark:text-purple-200"
-                        title={`[Mobil Dinas] ${v.vehicleName} (${v.plateNumber})`}
-                      >
-                        🚗 {v.vehicleName}
+                    {hiddenCount > 0 && (
+                      <div className="text-[9px] font-extrabold text-[#9f1521] dark:text-rose-300 px-1 pt-0.5">
+                        +{hiddenCount} jadwal lainnya (klik untuk lihat)
                       </div>
-                    ))}
+                    )}
                   </div>
                 </div>
               );
@@ -568,24 +542,7 @@ export default function KalenderPage() {
                   INFORMASI JADWAL TERPADU
                 </span>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
-                  Tanggal:{" "}
-                  {selectedDateModal.dateStr
-                    ? (() => {
-                        try {
-                          const dateObj = new Date(selectedDateModal.dateStr);
-                          return isNaN(dateObj.getTime())
-                            ? selectedDateModal.dateStr
-                            : dateObj.toLocaleDateString("id-ID", {
-                                weekday: "long",
-                                day: "numeric",
-                                month: "long",
-                                year: "numeric",
-                              });
-                        } catch {
-                          return selectedDateModal.dateStr;
-                        }
-                      })()
-                    : "-"}
+                  Tanggal: {formatIndoDateFromIso(selectedDateModal.dateStr)}
                 </h3>
               </div>
               <button
@@ -611,18 +568,18 @@ export default function KalenderPage() {
                     Ruang Rapat ({selectedDateModal.agendas.length})
                   </h4>
                   {selectedDateModal.agendas.map((agenda) => {
+                    const st = String(
+                      agenda.smartStatus || agenda.status || "",
+                    );
                     let badgeColorClass =
                       "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400";
-                    if (agenda.smartStatus === "Sedang Berlangsung") {
+                    if (st === "Sedang Berlangsung") {
                       badgeColorClass =
                         "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-400";
-                    } else if (agenda.smartStatus === "Selesai") {
+                    } else if (st === "Selesai") {
                       badgeColorClass =
                         "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-400";
-                    } else if (
-                      agenda.smartStatus === "Pending" ||
-                      agenda.status === "Pending"
-                    ) {
+                    } else if (st === "Pending") {
                       badgeColorClass =
                         "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400";
                     }
@@ -639,7 +596,7 @@ export default function KalenderPage() {
                           <span
                             className={`px-2.5 py-0.5 text-[10px] font-extrabold rounded-full border ${badgeColorClass}`}
                           >
-                            {agenda.smartStatus}
+                            {st}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600 dark:text-slate-300 font-medium">
@@ -664,7 +621,6 @@ export default function KalenderPage() {
                             />{" "}
                             PIC: {agenda.pic} ({agenda.dept || "OJK Sumsel"})
                           </span>
-                          {/* PENAMBAHAN INFORMASI JUMLAH PESERTA DI SINI */}
                           <span className="flex items-center gap-1.5">
                             <Users
                               size={14}

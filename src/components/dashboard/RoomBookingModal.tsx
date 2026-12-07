@@ -26,14 +26,14 @@ interface RawRoomConfig {
   capacity?: string | number;
 }
 
-// Helper untuk membersihkan teks sisipan / cite dari string secara tuntas tanpa regex
+// Helper untuk membersihkan teks sisipan / cite dari string secara tuntas
 const cleanText = (text: any): string => {
   if (!text) return "";
   const str = String(text);
   if (str.includes("[cite")) {
     return str.split("[cite")[0].trim();
   }
-  return str.trim();
+  return str.trim().replace(/\s+/g, " ");
 };
 
 const getRoomLayouts = (room: RawRoomConfig | null | undefined): string[] => {
@@ -191,7 +191,7 @@ function BookingFormContent({
       total_participants: String(agendaRecord?.total_participants || "1"),
       meeting_leader: cleanText(agendaRecord?.meeting_leader) || "",
       room_id: activeRoom ? String(activeRoom.id) : "",
-      roomName: cleanText(activeRoom?.name) || "",
+      roomName: cleanText(activeRoom?.name) || "Ruang Rapat OJK",
       isMultiDay: isMultiDayDetected,
       date: initialDate,
       endDate: isMultiDayDetected ? initialEndDate : "",
@@ -343,7 +343,7 @@ function BookingFormContent({
     }
   };
 
-  // Logika Pengecekan Bentrok Waktu yang Akurat (24 Jam & Lintas Ruangan)
+  // Logika Pengecekan Bentrok Waktu & Rentang Tanggal (Single & Multi-Hari)
   const conflictDetails = (() => {
     if (
       !formData.date ||
@@ -354,7 +354,12 @@ function BookingFormContent({
       return { hasConflict: false, message: null };
     }
 
-    const targetDate = formData.date.slice(0, 10);
+    const targetStartDate = formData.date.slice(0, 10);
+    const targetEndDate =
+      formData.isMultiDay && formData.endDate
+        ? formData.endDate.slice(0, 10)
+        : targetStartDate;
+
     const targetRoomId = String(formData.room_id || "");
     const targetRoomNameLower = cleanText(formData.roomName).toLowerCase();
     const targetLayoutLower = cleanText(formData.layout).toLowerCase();
@@ -402,13 +407,17 @@ function BookingFormContent({
     // 2. Loop Pengecekan Bentrok Jadwal per Ruangan
     for (const booking of existingBookings) {
       const rawBooking = booking as any;
-      const bookingDate = String(rawBooking.date || "").slice(0, 10);
-      const bookingEndDate = String(rawBooking.end_date || bookingDate).slice(
-        0,
-        10,
-      );
+      const bookingStartDate = String(rawBooking.date || "").slice(0, 10);
+      if (!bookingStartDate) continue;
 
-      if (targetDate < bookingDate || targetDate > bookingEndDate) continue;
+      const bookingEndDate = String(
+        rawBooking.end_date || bookingStartDate,
+      ).slice(0, 10);
+
+      // Cek irisan rentang tanggal: [targetStartDate..targetEndDate] vs [bookingStartDate..bookingEndDate]
+      const isDateOverlap =
+        targetStartDate <= bookingEndDate && targetEndDate >= bookingStartDate;
+      if (!isDateOverlap) continue;
 
       let exStartStr = extractTime(rawBooking.start_time);
       let exEndStr = extractTime(rawBooking.end_time);
@@ -451,12 +460,14 @@ function BookingFormContent({
       const isBookedRoundTable = bookedLayoutLower.includes("round table");
 
       if (
-        bookedRoomId === targetRoomId ||
-        bookedRoomName === targetRoomNameLower
+        (targetRoomId && bookedRoomId === targetRoomId) ||
+        (targetRoomNameLower && bookedRoomName === targetRoomNameLower)
       ) {
         return {
           hasConflict: true,
-          message: `Ruangan ini sudah terisi/dipesan pada rentang jam tersebut (${exStartStr} - ${exEndStr}).`,
+          message: `Ruangan ini sudah terisi/dipesan pada rentang tanggal ${bookingStartDate}${
+            bookingEndDate !== bookingStartDate ? ` s.d. ${bookingEndDate}` : ""
+          } pukul (${exStartStr} - ${exEndStr}).`,
         };
       }
 
@@ -552,20 +563,20 @@ function BookingFormContent({
 
       const payload = {
         id: editData?.id ? editData.id : undefined,
-        title: formData.title,
-        pic: formData.pic,
-        dept: formData.dept,
+        title: cleanText(formData.title),
+        pic: cleanText(formData.pic),
+        dept: cleanText(formData.dept),
         phone: formData.phone,
         total_participants: Number(formData.total_participants) || 1,
-        meeting_leader: formData.meeting_leader,
+        meeting_leader: cleanText(formData.meeting_leader),
         room_id: formData.room_id ? Number(formData.room_id) : null,
-        room_name: formData.roomName,
+        room_name: cleanText(formData.roomName) || "Ruang Rapat OJK",
         date: cleanDate,
         end_date: cleanEndDate,
         start_time: formData.startTime,
         end_time: formData.endTime,
-        layout: formData.layout,
-        notes: formData.notes,
+        layout: cleanText(formData.layout),
+        notes: cleanText(formData.notes),
         role: currentUserRole,
         user_id: currentUserId,
       };

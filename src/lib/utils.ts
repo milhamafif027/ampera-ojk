@@ -1,3 +1,100 @@
+function parseDateParts(dateStr: string): {
+  year: number;
+  month: number;
+  day: number;
+  iso: string;
+} | null {
+  if (!dateStr || typeof dateStr !== "string") return null;
+
+  const trimmed = dateStr.trim();
+  if (!trimmed) return null;
+
+  const datePart = trimmed.includes("T")
+    ? trimmed.split("T")[0].trim()
+    : trimmed.includes(" ")
+      ? trimmed.split(" ")[0].trim()
+      : trimmed;
+
+  let y = "";
+  let m = "";
+  let d = "";
+
+  if (datePart.includes("-")) {
+    const parts = datePart.split("-");
+    if (parts.length === 3) {
+      [y, m, d] = parts;
+    }
+  } else if (datePart.includes("/")) {
+    const parts = datePart.split("/");
+    if (parts.length === 3) {
+      [d, m, y] = parts;
+    }
+  }
+
+  const yearNum = Number(y);
+  const monthNum = Number(m);
+  const dayNum = Number(d);
+
+  if (
+    !Number.isInteger(yearNum) ||
+    !Number.isInteger(monthNum) ||
+    !Number.isInteger(dayNum) ||
+    yearNum < 2000 ||
+    monthNum < 1 ||
+    monthNum > 12 ||
+    dayNum < 1 ||
+    dayNum > 31
+  ) {
+    return null;
+  }
+
+  const mm = String(monthNum).padStart(2, "0");
+  const dd = String(dayNum).padStart(2, "0");
+
+  return {
+    year: yearNum,
+    month: monthNum,
+    day: dayNum,
+    iso: `${yearNum}-${mm}-${dd}`,
+  };
+}
+
+function parseTimeRange(timeStr?: string): { start: string; end: string } {
+  const cleaned = (timeStr || "")
+    .replace(/wib/gi, "")
+    .replace(/–|—/g, "-")
+    .trim();
+
+  if (!cleaned) {
+    return { start: "00:00", end: "23:59" };
+  }
+
+  if (cleaned.includes("-")) {
+    const [rawStart, rawEnd] = cleaned.split("-").map((part) => part.trim());
+    const startMatch = rawStart.match(/(\d{1,2}):(\d{2})/);
+    const endMatch = rawEnd.match(/(\d{1,2}):(\d{2})/);
+
+    const start = startMatch
+      ? `${startMatch[1].padStart(2, "0")}:${startMatch[2]}`
+      : "00:00";
+    const end = endMatch
+      ? `${endMatch[1].padStart(2, "0")}:${endMatch[2]}`
+      : "23:59";
+
+    return { start, end };
+  }
+
+  const singleMatch = cleaned.match(/(\d{1,2}):(\d{2})/);
+  if (singleMatch) {
+    return {
+      start: `${singleMatch[1].padStart(2, "0")}:${singleMatch[2]}`,
+      end: "23:59",
+    };
+  }
+
+  return { start: "00:00", end: "23:59" };
+}
+
 export function getSmartStatus(agenda: {
   date: string;
   endDate?: string;
@@ -7,87 +104,45 @@ export function getSmartStatus(agenda: {
 }) {
   if (agenda.status === "Pending") return "Pending";
   if (agenda.status === "Ditolak") return "Ditolak";
+  if (agenda.status === "Dibatalkan") return "Dibatalkan";
 
-  if (!agenda.date || typeof agenda.date !== "string") {
+  const startParsed = parseDateParts(agenda.date);
+  if (!startParsed) {
     return agenda.status || "Disetujui";
   }
 
   try {
-    let y = "",
-      m = "",
-      d = "";
+    const { start: startT, end: endT } = parseTimeRange(agenda.time);
+    const [sh, sm] = startT.split(":").map(Number);
+    const [eh, em] = endT.split(":").map(Number);
 
-    // Deteksi apakah format date YYYY-MM-DD atau DD/MM/YYYY
-    if (agenda.date.includes("-")) {
-      const parts = agenda.date.split("T")[0].split("-");
-      if (parts.length === 3) {
-        [y, m, d] = parts;
-      }
-    } else if (agenda.date.includes("/")) {
-      const parts = agenda.date.split("/");
-      if (parts.length === 3) {
-        [d, m, y] = parts;
-      }
-    }
-
-    if (!y || !m || !d || isNaN(Number(y)) || Number(y) < 2000) {
-      return agenda.status || "Disetujui";
-    }
-
-    // Bersihkan teks WIB dan format waktu
-    const cleanTime = (agenda.time || "").replace(/wib/gi, "").trim();
-
-    const timeStr =
-      cleanTime && cleanTime.includes(" - ") ? cleanTime : "00:00 - 23:59";
-
-    const [rawStartT, rawEndT] = timeStr.split(" - ");
-    const startT = (rawStartT || "00:00").trim().slice(0, 5);
-    const endT = (rawEndT || "23:59").trim().slice(0, 5);
-
-    const now = new Date();
     const startTime = new Date(
-      `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}T${startT}:00`,
+      startParsed.year,
+      startParsed.month - 1,
+      startParsed.day,
+      sh,
+      sm,
+      0,
     );
 
-    let endTime: Date;
+    const endParsed = agenda.endDate ? parseDateParts(agenda.endDate) : null;
+    const effectiveEnd =
+      endParsed && endParsed.iso >= startParsed.iso ? endParsed : startParsed;
 
-    const hasValidEndDate =
-      agenda.endDate &&
-      typeof agenda.endDate === "string" &&
-      agenda.endDate.trim() !== "" &&
-      agenda.endDate.slice(0, 10) !== agenda.date.slice(0, 10);
-
-    if (hasValidEndDate && agenda.endDate) {
-      let ey = "",
-        em = "",
-        ed = "";
-      if (agenda.endDate.includes("-")) {
-        const parts = agenda.endDate.split("T")[0].split("-");
-        if (parts.length === 3) [ey, em, ed] = parts;
-      } else if (agenda.endDate.includes("/")) {
-        const parts = agenda.endDate.split("/");
-        if (parts.length === 3) [ed, em, ey] = parts;
-      }
-
-      if (ey && em && ed) {
-        endTime = new Date(
-          `${ey}-${em.padStart(2, "0")}-${ed.padStart(2, "0")}T${endT}:00`,
-        );
-      } else {
-        endTime = new Date(
-          `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}T${endT}:00`,
-        );
-      }
-    } else {
-      endTime = new Date(
-        `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}T${endT}:00`,
-      );
-    }
+    const endTime = new Date(
+      effectiveEnd.year,
+      effectiveEnd.month - 1,
+      effectiveEnd.day,
+      eh,
+      em,
+      0,
+    );
 
     if (isNaN(startTime.getTime()) || isNaN(endTime.getTime())) {
       return agenda.status || "Disetujui";
     }
 
+    const now = new Date();
     if (now < startTime) return "Disetujui";
     if (now >= startTime && now <= endTime) return "Sedang Berlangsung";
     if (now > endTime) return "Selesai";
@@ -115,29 +170,15 @@ export function formatDateIndo(dateStr: string): string {
     "Des",
   ];
 
-  let d = "",
-    m = "",
-    y = "";
-  if (dateStr.includes("-")) {
-    const parts = dateStr.split("T")[0].split("-");
-    if (parts.length === 3) {
-      [y, m, d] = parts;
-    }
-  } else if (dateStr.includes("/")) {
-    const parts = dateStr.split("/");
-    if (parts.length === 3) {
-      [d, m, y] = parts;
-    }
-  }
-
-  if (!d || !m || isNaN(Number(m)) || Number(m) < 1 || Number(m) > 12) {
+  const parsed = parseDateParts(dateStr);
+  if (!parsed) {
     return dateStr;
   }
 
-  return `${parseInt(d, 10)} ${months[parseInt(m, 10) - 1]}`;
+  return `${parsed.day} ${months[parsed.month - 1]}`;
 }
 
-// PERBAIKAN: Format Tanggal Indonesia Sesuai Kaidah (Hari, Tanggal Bulan Tahun)
+// Format Tanggal Indonesia Sesuai Kaidah (Hari, Tanggal Bulan Tahun)
 export function formatAgendaDate(
   dateStr?: string,
   endDateStr?: string,
@@ -145,10 +186,12 @@ export function formatAgendaDate(
   if (!dateStr) return "-";
 
   try {
-    const cleanStart = String(dateStr).split("T")[0].trim();
-    const cleanEnd = endDateStr
-      ? String(endDateStr).split("T")[0].trim()
-      : cleanStart;
+    const startParsed = parseDateParts(dateStr);
+    if (!startParsed) return String(dateStr).split("T")[0].trim() || "-";
+
+    const endParsed = endDateStr ? parseDateParts(endDateStr) : null;
+    const effectiveEnd =
+      endParsed && endParsed.iso >= startParsed.iso ? endParsed : startParsed;
 
     const options: Intl.DateTimeFormatOptions = {
       weekday: "long",
@@ -157,18 +200,22 @@ export function formatAgendaDate(
       year: "numeric",
     };
 
-    const startDateObj = new Date(cleanStart);
-    if (isNaN(startDateObj.getTime())) return cleanStart;
-
+    const startDateObj = new Date(
+      startParsed.year,
+      startParsed.month - 1,
+      startParsed.day,
+    );
     const formattedStart = startDateObj.toLocaleDateString("id-ID", options);
 
-    if (!cleanEnd || cleanStart === cleanEnd) {
+    if (startParsed.iso === effectiveEnd.iso) {
       return formattedStart;
     }
 
-    const endDateObj = new Date(cleanEnd);
-    if (isNaN(endDateObj.getTime())) return `${cleanStart} s.d. ${cleanEnd}`;
-
+    const endDateObj = new Date(
+      effectiveEnd.year,
+      effectiveEnd.month - 1,
+      effectiveEnd.day,
+    );
     const formattedEnd = endDateObj.toLocaleDateString("id-ID", options);
     return `${formattedStart} s.d. ${formattedEnd}`;
   } catch {
