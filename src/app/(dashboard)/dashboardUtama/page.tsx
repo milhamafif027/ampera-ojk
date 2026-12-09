@@ -889,7 +889,7 @@ export default function DashboardPage() {
 
               <div className="flex-1 overflow-y-auto space-y-3 custom-scrollbar pr-1">
                 {upcomingAgendas.length > 0 ? (
-                  upcomingAgendas.slice(0, 5).map((item) => (
+                  upcomingAgendas.map((item) => (
                     <div
                       key={item.id}
                       onClick={() =>
@@ -903,6 +903,22 @@ export default function DashboardPage() {
                         </h3>
                         <span className="text-[10px] font-bold text-slate-500 bg-white dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 shrink-0">
                           {formatAgendaDate(item.date, item.endDate)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300 font-medium">
+                        <span className="flex items-center gap-1">
+                          <Clock
+                            size={14}
+                            className="text-[#9f1521] shrink-0"
+                          />
+                          {item.time || "-"}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <MapPin
+                            size={14}
+                            className="text-[#9f1521] shrink-0"
+                          />
+                          {item.room}
                         </span>
                       </div>
                     </div>
